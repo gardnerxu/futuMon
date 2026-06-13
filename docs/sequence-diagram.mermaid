@@ -1,0 +1,135 @@
+%% === FutureMon 应用启动流程 ===
+sequenceDiagram
+    participant User as 用户
+    participant Main as Electron Main
+    participant Preload as Preload Bridge
+    participant Renderer as React App
+
+    User->>Main: 启动应用
+    Main->>Main: 读取 settings.json
+    Main->>Main: 确保数据目录存在 (data/history, data/realtime, data/account)
+    Main->>Main: 注册所有 IPC handlers
+    Main->>Main: 创建 BrowserWindow
+    Main->>Preload: 加载 preload 脚本
+    Preload->>Preload: contextBridge.exposeInMainWorld('api', {...})
+    Main->>Renderer: 加载 index.html → React App
+    Renderer->>Renderer: 初始化 React + Router
+    Renderer->>Preload: api.invoke('settings:get')
+    Preload->>Main: ipcRenderer.invoke('settings:get')
+    Main-->>Renderer: 返回 AppSettings
+    Renderer->>Preload: api.invoke('data:getSummary')
+    Preload->>Main: ipcRenderer.invoke('data:getSummary')
+    Main-->>Renderer: 返回 DataSummary
+    Renderer->>Renderer: 渲染首页 (数据维护)
+
+%% === 历史数据刷新流程 ===
+sequenceDiagram
+    participant User as 用户
+    participant Page as DataPage
+    participant IPC as IPC Bridge
+    participant Main as Main Process
+    participant PyRun as PythonRunner
+    participant Script as update_history.py
+    participant FS as 文件系统
+
+    User->>Page: 点击"刷新全部数据"
+    Page->>IPC: api.invoke('data:refreshAll')
+    IPC->>Main: data:refreshAll handler
+    Main->>Main: dataService.refreshAll()
+    Main->>PyRun: spawn('python', ['update_history.py', '--token', '...', '--data-dir', '...'])
+    PyRun->>Script: 启动 Python 子进程
+    Script->>Script: 读取 tushare token
+    Script->>Script: 遍历所有 CSV，确定更新范围
+    loop 每只股票
+        Script->>Script: tushare 接口获取增量数据
+        Script->>FS: 追加写入 CSV
+        Script-->>PyRun: stdout: 进度 JSON
+        PyRun-->>Main: 解析进度
+        Main-->>Page: 推送 data:onRefreshProgress
+        Page->>Page: 更新进度条
+    end
+    Script-->>PyRun: stdout: 最终结果 JSON
+    PyRun-->>Main: 解析结果
+    Main->>FS: 读取更新后的 CSV 统计概况
+    Main-->>Page: 返回 IpcResult
+    Page->>Page: 刷新数据概况表格
+
+%% === 策略调度流程 ===
+sequenceDiagram
+    participant Timer as setInterval (60s)
+    participant Sched as SchedulerService
+    participant RT as RealtimeService
+    participant PyRun as PythonRunner
+    participant SR as strategy_runner.py
+    participant Strat as 策略 main.py
+    participant FS as 文件系统
+    participant Win as BrowserWindow
+
+    Timer->>Sched: tick()
+    Sched->>Sched: 检查 running 状态
+    alt 调度器未运行
+        Sched-->>Timer: 跳过
+    end
+    Sched->>RT: fetchAndCache(symbols)
+    RT->>PyRun: spawn('python', ['fetch_realtime.py', '--symbols', '...', '--cache-dir', '...'])
+    PyRun->>SR: 启动 Python 子进程
+    SR->>SR: 请求东方财富 HTTP API
+    SR->>FS: 写入 realtime_cache.json
+    SR->>FS: 写入带时间戳备份
+    SR-->>PyRun: stdout: JSON 结果
+    PyRun-->>RT: 解析结果
+    RT->>RT: 更新内存缓存
+    RT-->>Sched: 返回 realtime_data dict
+    Sched->>Win: 推送 realtime:onUpdate
+
+    Sched->>FS: 读取 data/account/positions.json + balance.json
+    Sched->>Sched: 组装 account_info
+
+    loop 每个已启用策略
+        Sched->>PyRun: spawn('python', ['strategy_runner.py', '--strategy-dir', 'strategies/xxx'])
+        Note over PyRun,SR: stdin 传入 JSON: {realtime_data, account_info}
+        PyRun->>SR: 启动 Python 子进程 + stdin
+        SR->>Strat: import & call update(realtime_data, account_info)
+        Strat-->>SR: 返回 None 或 signal dict
+        SR-->>PyRun: stdout: JSON 结果
+        PyRun-->>Sched: 解析结果
+
+        alt 返回买卖信号
+            Sched->>FS: 写入 strategies/xxx/signals/YYYYMMDD.jsonl
+            Sched->>Win: 推送 scheduler:onSignal (signal)
+            Sched->>Sched: 更新策略 lastSignal
+        end
+    end
+
+    Sched->>Sched: 更新 lastTickTime
+    Sched->>Win: 推送 scheduler:onTick (status)
+
+%% === 账户数据管理流程 ===
+sequenceDiagram
+    participant User as 用户
+    participant Page as AccountPage
+    participant IPC as IPC Bridge
+    participant Main as Main Process
+    participant AcctSvc as AccountService
+    participant FS as 文件系统
+
+    User->>Page: 打开账户页面
+    Page->>IPC: api.invoke('account:getInfo')
+    IPC->>Main: account:getInfo handler
+    Main->>AcctSvc: getInfo()
+    AcctSvc->>FS: 读取 positions.json
+    AcctSvc->>FS: 读取 balance.json
+    FS-->>AcctSvc: JSON 数据
+    AcctSvc-->>Main: AccountInfo
+    Main-->>Page: IpcResult<AccountInfo>
+    Page->>Page: 渲染持仓表格和余额卡片
+
+    User->>Page: 编辑持仓（添加/修改/删除）
+    Page->>IPC: api.invoke('account:updatePosition', position)
+    IPC->>Main: account:updatePosition handler
+    Main->>AcctSvc: updatePosition(position)
+    AcctSvc->>FS: 写入 positions.json（覆盖）
+    FS-->>AcctSvc: 写入成功
+    AcctSvc-->>Main: { success: true }
+    Main-->>Page: IpcResult
+    Page->>Page: 刷新持仓显示

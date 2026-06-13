@@ -1,0 +1,48 @@
+sequenceDiagram
+    participant Timer as setInterval (60s)
+    participant Sched as SchedulerService
+    participant RT as RealtimeService
+    participant PyRun as PythonRunner
+    participant SR as strategy_runner.py
+    participant Strat as 策略 main.py
+    participant FS as 文件系统
+    participant Win as BrowserWindow
+
+    Timer->>Sched: tick()
+    Sched->>Sched: 检查 running 状态
+    alt 调度器未运行
+        Sched-->>Timer: 跳过
+    end
+    Sched->>RT: fetchAndCache(symbols)
+    RT->>PyRun: spawn('python', ['fetch_realtime.py', '--symbols', '...', '--cache-dir', '...'])
+    PyRun->>SR: 启动 Python 子进程
+    SR->>SR: 请求东方财富 HTTP API
+    SR->>FS: 写入 realtime_cache.json
+    SR->>FS: 写入带时间戳备份
+    SR-->>PyRun: stdout: JSON 结果
+    PyRun-->>RT: 解析结果
+    RT->>RT: 更新内存缓存
+    RT-->>Sched: 返回 realtime_data dict
+    Sched->>Win: 推送 realtime:onUpdate
+
+    Sched->>FS: 读取 data/account/positions.json + balance.json
+    Sched->>Sched: 组装 account_info
+
+    loop 每个已启用策略
+        Sched->>PyRun: spawn('python', ['strategy_runner.py', '--strategy-dir', 'strategies/xxx'])
+        Note over PyRun,SR: stdin 传入 JSON: {realtime_data, account_info}
+        PyRun->>SR: 启动 Python 子进程 + stdin
+        SR->>Strat: import & call update(realtime_data, account_info)
+        Strat-->>SR: 返回 None 或 signal dict
+        SR-->>PyRun: stdout: JSON 结果
+        PyRun-->>Sched: 解析结果
+
+        alt 返回买卖信号
+            Sched->>FS: 写入 strategies/xxx/signals/YYYYMMDD.jsonl
+            Sched->>Win: 推送 scheduler:onSignal (signal)
+            Sched->>Sched: 更新策略 lastSignal
+        end
+    end
+
+    Sched->>Sched: 更新 lastTickTime
+    Sched->>Win: 推送 scheduler:onTick (status)

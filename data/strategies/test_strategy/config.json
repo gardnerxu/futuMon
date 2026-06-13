@@ -1,0 +1,8 @@
+{
+  "id": "test_strategy",
+  "name": "测试策略",
+  "description": "简单测试策略",
+  "version": "1.0.0",
+  "symbols": ["000001.SZ"],
+  "params": {}
+}

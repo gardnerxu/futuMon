@@ -1,0 +1,199 @@
+classDiagram
+    direction TB
+
+    class DataSummary {
+        +number totalStocks
+        +number completeStocks
+        +number incompleteStocks
+        +DateRange dateRange
+        +number totalSize
+    }
+
+    class StockOverview {
+        +string symbol
+        +string name
+        +string startDate
+        +string endDate
+        +number totalRows
+        +string[] missingDates
+        +string updateFrequency
+        +string lastUpdated
+        +number fileSize
+    }
+
+    class IntegrityReport {
+        +string checkTime
+        +number totalFiles
+        +IntegrityIssue[] issues
+    }
+
+    class IntegrityIssue {
+        +string symbol
+        +string type
+        +string detail
+    }
+
+    class Strategy {
+        +string id
+        +string name
+        +string description
+        +string folder
+        +boolean enabled
+        +StrategyStatus status
+        +string lastRunTime
+        +StrategySignal lastSignal
+        +StrategyConfig config
+        +string createdAt
+        +string updatedAt
+    }
+
+    class StrategyConfig {
+        +string[] symbols
+        +Record params
+    }
+
+    class StrategySignal {
+        +string strategyId
+        +string strategyName
+        +string action
+        +string symbol
+        +number price
+        +number quantity
+        +string reason
+        +string timestamp
+    }
+
+    class Position {
+        +string symbol
+        +string name
+        +number quantity
+        +number costPrice
+        +number currentPrice
+        +number marketValue
+        +number profitLoss
+        +number profitLossPercent
+    }
+
+    class Balance {
+        +number totalAssets
+        +number availableCash
+        +number marketValue
+        +number totalProfitLoss
+        +string updatedAt
+    }
+
+    class AccountInfo {
+        +Position[] positions
+        +Balance balance
+    }
+
+    class SchedulerStatus {
+        +boolean running
+        +number intervalMs
+        +string nextRunTime
+        +number totalStrategies
+        +number activeStrategies
+        +string lastTickTime
+    }
+
+    class RealtimeQuote {
+        +string symbol
+        +string name
+        +number price
+        +number open
+        +number high
+        +number low
+        +number close
+        +number volume
+        +number amount
+        +number change
+        +number changePercent
+        +string timestamp
+    }
+
+    class AppSettings {
+        +string tushareToken
+        +string dataPath
+        +string pythonPath
+        +number schedulerIntervalMs
+        +string[] realtimeSymbols
+    }
+
+    class IpcResult~T~ {
+        +number code
+        +T data
+        +string message
+    }
+
+    DataSummary --> DateRange
+    IntegrityReport --> IntegrityIssue
+    Strategy --> StrategyConfig
+    Strategy --> StrategySignal
+    AccountInfo --> Position
+    AccountInfo --> Balance
+
+    class DataService {
+        +getSummary() DataSummary
+        +getStockList() StockOverview[]
+        +getStockDetail(symbol) StockOverview
+        +refreshStock(symbol) IpcResult
+        +refreshAll() IpcResult
+        +checkIntegrity() IntegrityReport
+        -readCsvOverview(symbol) StockOverview
+        -scanHistoryDir() string[]
+    }
+
+    class StrategyService {
+        +list() Strategy[]
+        +getDetail(id) Strategy
+        +register(folder) Strategy
+        +unregister(id) IpcResult
+        +updateConfig(id, config) Strategy
+        +enable(id) Strategy
+        +disable(id) Strategy
+        +getSignals(id, limit) StrategySignal[]
+        -scanStrategiesDir() Strategy[]
+        -readStrategyConfig(folder) StrategyConfig
+    }
+
+    class AccountService {
+        +getInfo() AccountInfo
+        +updatePosition(position) IpcResult
+        +deletePosition(symbol) IpcResult
+        +updateBalance(balance) IpcResult
+        -readPositions() Position[]
+        -readBalance() Balance
+        -writePositions(positions) void
+        -writeBalance(balance) void
+    }
+
+    class SchedulerService {
+        +start() IpcResult
+        +stop() IpcResult
+        +getStatus() SchedulerStatus
+        -tick() void
+        -runStrategies(realtimeData, accountInfo) StrategySignal[]
+        +onSignal callback
+        +onTick callback
+    }
+
+    class RealtimeService {
+        +fetchAndCache(symbols) Record
+        +getSnapshot() Record
+        +getCachedData() Record
+        -updateCache(data) void
+    }
+
+    class PythonRunner {
+        +spawn(scriptPath, args, stdinData) Promise~IpcResult~
+        +spawnWithProgress(scriptPath, args, onProgress) Promise~IpcResult~
+        -parseStdout(output) IpcResult
+        -buildArgs(params) string[]
+    }
+
+    SchedulerService --> RealtimeService
+    SchedulerService --> PythonRunner
+    SchedulerService --> StrategyService
+    SchedulerService --> AccountService
+    DataService --> PythonRunner
+    RealtimeService --> PythonRunner

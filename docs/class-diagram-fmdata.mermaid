@@ -1,0 +1,80 @@
+classDiagram
+    class Config {
+        -_data_path: str
+        -_strategy_dir: str
+        -_history_dir: str
+        -_realtime_file: str
+        -_account_dir: str
+        +init(data_path: str, strategy_dir: str) void
+        +get_data_path() str
+        +get_strategy_dir() str
+        +get_history_dir() str
+        +get_realtime_file() str
+        +get_account_dir() str
+    }
+
+    class Context {
+        +portfolio: Portfolio
+        +current_dt: datetime
+        +universe: list~str~
+    }
+
+    class Portfolio {
+        +total_value: float
+        +available_cash: float
+        +market_value: float
+        +positions: dict~str, Position~
+        +positions_value: float
+    }
+
+    class Position {
+        +security: str
+        +quantity: int
+        +avg_cost: float
+        +price: float
+        +value: float
+    }
+
+    class GlobalState {
+        -_data: dict
+        -_state_file: str
+        -_initialized: bool
+        +__getattr__(name: str) Any
+        +__setattr__(name: str, value: Any) void
+        +__contains__(name: str) bool
+        +load() void
+        +save() void
+        +is_initialized() bool
+        +set_initialized(val: bool) void
+        +to_dict() dict
+    }
+
+    class Logger {
+        +info(msg: str) void
+        +warn(msg: str) void
+        -_output(level: str, msg: str) void
+    }
+
+    class DataAPI {
+        +get_price(security: str, count: int, start_date: str, end_date: str, fields: list~str~) DataFrame
+        +get_all_securities(types: list~str~, date: str) DataFrame
+        +get_extras(info: str, securities: list~str~, start_date: str, end_date: str) DataFrame
+        +history(count: int, unit: str, field: str, security_list: list~str~, df: bool) DataFrame
+        -_read_csv(symbol: str) DataFrame
+        -_load_securities_cache() DataFrame
+        -_scan_history_dir() list~str~
+    }
+
+    class OrderAPI {
+        -_signals: list~dict~
+        +order_target_value(security: str, value: float) dict
+        +get_signals() list~dict~
+        +clear_signals() void
+    }
+
+    Context --> Portfolio : contains
+    Portfolio --> Position : contains dict of
+    Config --> DataAPI : provides paths to
+    Config --> GlobalState : provides state_file to
+    Config --> Context : provides account data to
+    OrderAPI --> Config : reads account info from

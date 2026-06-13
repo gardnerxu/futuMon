@@ -1,0 +1,53 @@
+sequenceDiagram
+    participant SR as strategy_runner.py
+    participant CFG as fmdata.config
+    participant GS as fmdata.global_state (g)
+    participant CTX as fmdata.context
+    participant LOG as fmdata.logger
+    participant DATA as fmdata.data
+    participant ORD as fmdata.order
+    participant STRAT as 策略 main.py
+
+    SR->>CFG: init(data_path, strategy_dir)
+    Note over CFG: 设置 _data_path, _history_dir 等
+
+    SR->>GS: load()
+    Note over GS: 从 state.json 读取 g._data
+
+    SR->>CTX: build(account_data, realtime_data)
+    Note over CTX: 构建 Portfolio + Position 对象<br/>设置 current_dt
+
+    SR->>SR: 加载策略模块 (importlib)
+    SR->>SR: 检测策略类型<br/>(handle_data → 新接口, update → 旧接口)
+
+    alt g 未初始化 (新策略)
+        SR->>STRAT: initialize(context)
+        STRAT->>GS: g.xxx = ... (设置初始状态)
+        STRAT->>DATA: get_all_securities() 等
+        SR->>GS: set_initialized(True)
+    end
+
+    SR->>ORD: clear_signals()
+    SR->>STRAT: handle_data(context, data)
+
+    STRAT->>DATA: get_price("000001.SZ", count=20)
+    DATA->>CFG: get_history_dir()
+    DATA-->>STRAT: DataFrame
+
+    STRAT->>DATA: history(20, '1d', 'close', [...])
+    DATA-->>STRAT: DataFrame
+
+    STRAT->>ORD: order_target_value("000001.SZ", 10000)
+    Note over ORD: 记录信号到 _signals 列表
+
+    STRAT->>GS: g.trade_count += 1
+    STRAT->>LOG: log.info("买入信号触发")
+
+    SR->>GS: save()
+    Note over GS: 将 g._data 写入 state.json
+
+    SR->>ORD: get_signals()
+    ORD-->>SR: signals 列表
+
+    SR->>SR: 输出 JSON 结果到 stdout
+    Note over SR: {"type": "result", "data": [...signals]}<br/>{"type": "log", "level": "info", "message": "..."}

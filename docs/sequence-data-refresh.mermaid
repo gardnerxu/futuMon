@@ -1,0 +1,30 @@
+sequenceDiagram
+    participant User as 用户
+    participant Page as DataPage
+    participant IPC as IPC Bridge
+    participant Main as Main Process
+    participant PyRun as PythonRunner
+    participant Script as update_history.py
+    participant FS as 文件系统
+
+    User->>Page: 点击"刷新全部数据"
+    Page->>IPC: api.invoke('data:refreshAll')
+    IPC->>Main: data:refreshAll handler
+    Main->>Main: dataService.refreshAll()
+    Main->>PyRun: spawn('python', ['update_history.py', '--token', '...', '--data-dir', '...'])
+    PyRun->>Script: 启动 Python 子进程
+    Script->>Script: 读取 tushare token
+    Script->>Script: 遍历所有 CSV，确定更新范围
+    loop 每只股票
+        Script->>Script: tushare 接口获取增量数据
+        Script->>FS: 追加写入 CSV
+        Script-->>PyRun: stdout: 进度 JSON
+        PyRun-->>Main: 解析进度
+        Main-->>Page: 推送 data:onRefreshProgress
+        Page->>Page: 更新进度条
+    end
+    Script-->>PyRun: stdout: 最终结果 JSON
+    PyRun-->>Main: 解析结果
+    Main->>FS: 读取更新后的 CSV 统计概况
+    Main-->>Page: 返回 IpcResult
+    Page->>Page: 刷新数据概况表格
