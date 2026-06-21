@@ -6,6 +6,8 @@ import { getStrategiesDir, getRealtimeDir, getAccountDir, readJsonFile, writeJso
 import { loadRealtimeCache, getAllRealtimeQuotes, readCacheFile } from './realtime-cache'
 import { getConfigItem } from './store'
 import { getMainWindow } from './index'
+import { notifySignal } from './notification'
+import { logScheduler } from './logger'
 import type { Strategy, StrategyConfig, Signal, StrategyMeta } from '../../src/types'
 
 /** 策略调度器 - 每分钟执行所有启用策略 */
@@ -92,6 +94,12 @@ export class Scheduler extends EventEmitter {
 
         if (result && result.type === 'result' && result.data) {
           const signalData = result.data as Record<string, unknown>
+          const meta = (result as Record<string, unknown>).meta as { strategy_type?: string; elapsed_ms?: number; timestamp?: string } | undefined
+
+          // 记录运行时元信息
+          if (meta) {
+            logScheduler.info(`策略 ${strategy.id} 执行完成: type=${meta.strategy_type}, 耗时=${meta.elapsed_ms}ms`)
+          }
 
           // 检测是否为新策略的多信号格式（数组）
           if (Array.isArray(signalData)) {
@@ -112,6 +120,8 @@ export class Scheduler extends EventEmitter {
                 if (win && !win.isDestroyed()) {
                   win.webContents.send('strategy:signal', signal)
                 }
+                // 触发外部通知
+                notifySignal(signal).catch(() => {})
               }
             }
             // 如果有信号则最后一个作为 lastSignal，否则仅更新 lastRun
@@ -140,6 +150,8 @@ export class Scheduler extends EventEmitter {
             if (win && !win.isDestroyed()) {
               win.webContents.send('strategy:signal', signal)
             }
+            // 触发外部通知
+            notifySignal(signal).catch(() => {})
           } else if (signalData.error) {
             // 策略执行错误
             console.error(`策略 ${strategy.id} 返回错误:`, signalData.error)
@@ -302,38 +314,22 @@ export function getStrategy(id: string): Strategy | null {
 /** 创建新策略 */
 export function createStrategy(name: string, folder: string): Strategy {
   const strategiesDir = getStrategiesDir()
-  const id = `strategy_${Date.now()}`
+  // 使用用户指定的 folder 名作为目录名（去除特殊字符）
+  const safeFolderName = folder.replace(/[^\w\u4e00-\u9fa5\-_]/g, '_') || name.replace(/[^\w\u4e00-\u9fa5\-_]/g, '_')
+  const id = safeFolderName
   const strategyDir = join(strategiesDir, id)
 
-  if (!existsSync(strategyDir)) {
-    mkdirSync(strategyDir, { recursive: true })
+  if (existsSync(strategyDir)) {
+    throw new Error(`策略目录已存在: ${id}`)
   }
 
-  // 新策略使用 strategy_template_new.py 模板
-  const newTemplatePath = join(process.cwd(), 'python', 'strategy_template_new.py')
-  const oldTemplatePath = join(process.cwd(), 'python', 'strategy_template.py')
-  let templateContent = ''
+  mkdirSync(strategyDir, { recursive: true })
 
-  if (existsSync(newTemplatePath)) {
-    templateContent = readFileSync(newTemplatePath, 'utf-8')
-    // 替换模板中的策略名称
-    templateContent = templateContent.replace(
-      /^STRATEGY_NAME\s*=\s*["'].*?["']/m,
-      `STRATEGY_NAME = "${name}"`
-    )
-    templateContent = templateContent.replace(
-      /^STRATEGY_DESC\s*=\s*["'].*?["']/m,
-      `STRATEGY_DESC = "${name} 策略"`
-    )
-  } else if (existsSync(oldTemplatePath)) {
-    templateContent = readFileSync(oldTemplatePath, 'utf-8')
-  } else {
-    templateContent = getDefaultStrategyTemplate()
-  }
+  // 生成聚宽风格策略模板
+  const templateContent = generateJoinQuantTemplate(name)
   writeFileSync(join(strategyDir, 'main.py'), templateContent, 'utf-8')
 
-  // 新策略不再强制创建 config.json（元数据在 main.py 中定义）
-  // 但为了向后兼容，仍然创建 status.json
+  // 创建 signals 目录和 status.json
   mkdirSync(join(strategyDir, 'signals'), { recursive: true })
 
   writeJsonFile(join(strategyDir, 'status.json'), {
@@ -357,6 +353,70 @@ export function createStrategy(name: string, folder: string): Strategy {
   }
 }
 
+/** 生成聚宽兼容的策略模板代码 */
+function generateJoinQuantTemplate(name: string): string {
+  return `# ${name}
+# 聚宽（JoinQuant）兼容策略
+# 本策略可在聚宽平台和 FutureMon 上无缝运行
+
+from fmdata import *
+
+
+def initialize(context):
+    """策略初始化 - 设置参数和定时任务。"""
+    # 设置基准指数
+    set_benchmark('000300.XSHG')
+
+    # 设置交易成本
+    set_order_cost(OrderCost(
+        open_tax=0,
+        close_tax=0.001,
+        open_commission=0.0003,
+        close_commission=0.0003,
+        close_today_commission=0,
+        min_commission=5,
+    ), type='stock')
+
+    # 设置滑点
+    set_slippage(FixedSlippage(0.02))
+
+    # 回测选项
+    set_option('use_real_price', True)
+
+    # 全局变量
+    g.security = '000001.XSHE'
+
+    # 注册定时任务
+    run_daily(trade, time='09:30')
+
+    log.info('策略初始化完成')
+
+
+def trade(context):
+    """每日交易逻辑。"""
+    security = g.security
+
+    # 获取历史数据
+    close_data = attribute_history(security, 20, '1d', ['close'])
+    if close_data.empty:
+        return
+
+    # 在此编写交易逻辑
+    # 示例：简单均线策略
+    ma5 = close_data['close'][-5:].mean()
+    ma20 = close_data['close'].mean()
+
+    if ma5 > ma20 and security not in context.portfolio.positions:
+        # 金叉买入
+        order_value(security, context.portfolio.available_cash * 0.5)
+        log.info(f'买入 {security}')
+    elif ma5 < ma20 and security in context.portfolio.positions:
+        # 死叉卖出
+        order_target(security, 0)
+        log.info(f'卖出 {security}')
+`
+}
+
 /** 切换策略启停 */
 export function toggleStrategy(id: string, enabled: boolean): void {
   const strategyDir = join(getStrategiesDir(), id)
@@ -372,18 +432,21 @@ export function toggleStrategy(id: string, enabled: boolean): void {
 }
 
 /** 更新策略运行后状态 */
-function updateStrategyAfterRun(id: string, signal: Signal | null): void {
+function updateStrategyAfterRun(id: string, signal: Signal | null, meta?: { strategy_type?: string; elapsed_ms?: number; timestamp?: string }): void {
   const strategyDir = join(getStrategiesDir(), id)
   const statusPath = join(strategyDir, 'status.json')
   const statusData = readJsonFile(statusPath, {
     status: 'stopped',
     lastRun: null,
     lastSignal: null
-  }) as { status: Strategy['status']; lastRun: string | null; lastSignal: Signal | null }
+  }) as { status: Strategy['status']; lastRun: string | null; lastSignal: Signal | null; lastMeta?: { strategy_type?: string; elapsed_ms?: number; timestamp?: string } }
 
   statusData.lastRun = new Date().toISOString()
   if (signal) {
     statusData.lastSignal = signal
+  }
+  if (meta) {
+    statusData.lastMeta = meta
   }
 
   writeJsonFile(statusPath, statusData)
@@ -470,6 +533,46 @@ def update(realtime_data: dict, account_info: dict) -> dict | None:
     # 在此编写策略逻辑
     return None
 `
+}
+
+/** 删除策略（仅删除 app 管理的元数据，不删除源码文件） */
+export function deleteStrategy(id: string): boolean {
+  const strategyDir = join(getStrategiesDir(), id)
+  if (!existsSync(strategyDir)) {
+    return false
+  }
+
+  try {
+    const { rmSync, readdirSync, unlinkSync } = require('fs') as typeof import('fs')
+
+    // 只删除 app 管理的元数据文件，保留源码文件
+    const filesToKeep = new Set(['main.py', 'strategy.py', '__init__.py'])
+    const items = readdirSync(strategyDir, { withFileTypes: true })
+
+    for (const item of items) {
+      const itemPath = join(strategyDir, item.name)
+      if (item.isDirectory()) {
+        // 删除 signals/ 等元数据目录
+        rmSync(itemPath, { recursive: true, force: true })
+      } else if (!filesToKeep.has(item.name)) {
+        // 删除非源码文件（status.json, config.json 等）
+        unlinkSync(itemPath)
+      }
+      // 源码文件保留不动
+    }
+
+    // 检查目录是否只剩源码文件或为空
+    const remaining = readdirSync(strategyDir)
+    if (remaining.length === 0) {
+      // 目录为空则删除
+      rmSync(strategyDir, { recursive: true, force: true })
+    }
+
+    return true
+  } catch (err) {
+    logScheduler.error(`删除策略 ${id} 失败: ${(err as Error).message}`)
+    return false
+  }
 }
 
 /** 全局调度器实例 */

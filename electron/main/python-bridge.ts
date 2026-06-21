@@ -11,7 +11,12 @@ export class PythonBridge extends EventEmitter {
 
   /** 获取 Python 可执行文件路径 */
   private getPythonPath(): string {
-    return getConfigItem('pythonPath')
+    const configured = getConfigItem('pythonPath')
+    // 如果配置的是 'python' 且系统有 python3，优先使用 python3
+    if (configured === 'python') {
+      return 'python3'
+    }
+    return configured
   }
 
   /** 获取项目根目录下的 python 脚本路径 */
@@ -28,6 +33,7 @@ export class PythonBridge extends EventEmitter {
     options: {
       onData?: (data: PythonMessage) => void
       onError?: (error: string) => void
+      onLog?: (line: string) => void
       timeout?: number
     } = {}
   ): Promise<PythonMessage | null> {
@@ -45,27 +51,27 @@ export class PythonBridge extends EventEmitter {
 
       let resultData: PythonMessage | null = null
       let errorOutput = ''
+      let stdoutBuffer = ''
 
       proc.stdout.on('data', (data: Buffer) => {
-        const lines = data.toString().split('\n').filter(Boolean)
+        stdoutBuffer += data.toString()
+        const lines = stdoutBuffer.split('\n')
+        // Keep the last incomplete line in the buffer
+        stdoutBuffer = lines.pop() || ''
+
         for (const line of lines) {
+          if (!line.trim()) continue
+          // Forward raw line to onLog callback
+          if (options.onLog) {
+            options.onLog(line)
+          }
           try {
             const msg: PythonMessage = JSON.parse(line)
             if (msg.type === 'progress' && options.onData) {
               options.onData(msg)
-              // 向渲染进程推送进度
-              const win = getMainWindow()
-              if (win && !win.isDestroyed()) {
-                win.webContents.send('data:refresh-progress', {
-                  current: msg.current || 0,
-                  total: msg.total || 0,
-                  message: msg.message || ''
-                })
-              }
             } else if (msg.type === 'result') {
               resultData = msg
             } else if (msg.type === 'log') {
-              // fmdata log.info/log.warn 输出的日志消息，推送到渲染进程
               const win = getMainWindow()
               if (win && !win.isDestroyed()) {
                 win.webContents.send('strategy:log', {
@@ -76,7 +82,6 @@ export class PythonBridge extends EventEmitter {
               }
             }
           } catch {
-            // 非 JSON 行，作为日志输出
             const win = getMainWindow()
             if (win && !win.isDestroyed()) {
               win.webContents.send('python:log', {
@@ -106,6 +111,15 @@ export class PythonBridge extends EventEmitter {
 
       proc.on('close', (code) => {
         this.processes.delete(processKey)
+        // Flush remaining buffer
+        if (stdoutBuffer.trim()) {
+          try {
+            const msg: PythonMessage = JSON.parse(stdoutBuffer)
+            if (msg.type === 'result') {
+              resultData = msg
+            }
+          } catch { /* ignore */ }
+        }
         if (code === 0) {
           resolve(resultData)
         } else {

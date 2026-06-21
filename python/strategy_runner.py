@@ -148,10 +148,43 @@ def load_strategy(strategy_dir: str):
 
     module = importlib.util.module_from_spec(spec)
 
-    # 将 fmdata 包路径加入 sys.path，确保策略可以 from fmdata import *
+    # 将 fmdata 包路径加入 sys.path
     python_dir = os.path.dirname(os.path.abspath(__file__))
     if python_dir not in sys.path:
         sys.path.insert(0, python_dir)
+
+    # 自动注入 fmdata 全部 API 到策略模块全局命名空间
+    # 聚宽平台行为：策略无需 import 即可使用所有 API
+    import fmdata
+    for name in fmdata.__all__:
+        module.__dict__[name] = getattr(fmdata, name)
+
+    # 注入聚宽平台自动提供的标准库
+    from datetime import datetime, timedelta, date, time as dtime
+    import numpy as np
+    import pandas as pd
+    import math
+    module.__dict__['datetime'] = datetime
+    module.__dict__['timedelta'] = timedelta
+    module.__dict__['date'] = date
+    module.__dict__['time'] = dtime
+    module.__dict__['np'] = np
+    module.__dict__['numpy'] = np
+    module.__dict__['pd'] = pd
+    module.__dict__['pandas'] = pd
+    module.__dict__['math'] = math
+
+    # 也注入 jqdata 模块引用（聚宽策略常 import jqdata）
+    try:
+        import jqdata
+        module.__dict__['jqdata'] = jqdata
+    except ImportError:
+        pass
+    try:
+        import jqlib
+        module.__dict__['jqlib'] = jqlib
+    except ImportError:
+        pass
 
     spec.loader.exec_module(module)
     return module
@@ -164,8 +197,7 @@ def detect_strategy_type(module) -> str:
         module: 已加载的策略模块
 
     Returns:
-        "scheduler" - 聚宽风格策略（有 initialize 且使用了 run_daily/run_weekly）
-        "new" - 新策略（有 handle_data）
+        "scheduler" - 聚宽风格策略（有 initialize，可能有 handle_data）
         "old" - 旧策略（有 update）
         "unknown" - 无法识别
     """
@@ -173,60 +205,18 @@ def detect_strategy_type(module) -> str:
     has_initialize = hasattr(module, 'initialize') and callable(module.initialize)
     has_update = hasattr(module, 'update') and callable(module.update)
 
-    # 聚宽风格：有 initialize 且没有 handle_data
-    # （回测模式下 scheduler 策略不需要 handle_data）
-    if has_initialize and not has_handle_data:
+    # 聚宽风格：有 initialize（无论是否有 handle_data）
+    if has_initialize:
         return "scheduler"
 
-    if has_handle_data:
-        return "new"
-    elif has_update:
+    if has_update:
         return "old"
-    else:
-        return "unknown"
 
-
-def run_new_strategy(module, ctx, g) -> None:
-    """执行新策略接口（fmdata 接口）。
-
-    流程：若 g 未初始化 → 调用 initialize(context) → 调用 handle_data(context, data)
-
-    Args:
-        module: 策略模块
-        ctx: fmdata.context.Context 对象
-        g: fmdata.global_state.g 对象
-    """
-    from fmdata.order import clear_signals
-    from fmdata.data import get_price, get_all_securities, get_extras, history
-
-    # 首次运行时调用 initialize
-    if not g.is_initialized() and hasattr(module, 'initialize') and callable(module.initialize):
-        module.initialize(ctx)
-        g.set_initialized(True)
-
-    # 清空上一次的信号
-    clear_signals()
-
-    # 调用 handle_data，传入 context 和 data 模块引用
-    # data 参数为 fmdata.data 模块本身，策略可通过 data.get_price() 等方式调用
-    # 但通常策略通过 from fmdata import * 直接使用全局函数
-    import fmdata.data as data_module
-    module.handle_data(ctx, data_module)
+    return "unknown"
 
 
 def run_old_strategy(module, realtime_data: dict, account_info: dict):
-    """执行旧策略接口（兼容模式）。
-
-    直接调用 update(realtime_data, account_info)，返回信号。
-
-    Args:
-        module: 策略模块
-        realtime_data: 实时行情数据
-        account_info: 账户信息
-
-    Returns:
-        旧策略返回的信号（dict 或 None）
-    """
+    """执行旧策略接口（兼容模式）。"""
     return module.update(realtime_data, account_info)
 
 
@@ -238,37 +228,68 @@ def run_backtest(args) -> None:
     """
     from fmdata.backtest import BacktestEngine
 
+    # 确保数据库就绪：旧 CSV 用户首次回测时自动迁移
+    import marketdb
+    if args.data_path:
+        marketdb.ensure_db_ready(os.path.join(args.data_path, 'history'))
+
     engine = BacktestEngine(
         data_path=args.data_path,
         strategy_dir=args.strategy_dir,
         start_date=args.start_date,
         end_date=args.end_date,
         initial_cash=args.initial_cash,
+        benchmark=args.benchmark,
+        slippage_type=args.slippage_type,
+        slippage_fixed=args.slippage_fixed,
+        slippage_percent=args.slippage_percent,
+        open_commission=args.open_commission,
+        close_commission=args.close_commission,
+        close_tax=args.close_tax,
+        min_commission=args.min_commission,
     )
 
     try:
         result = engine.run()
-        # 输出回测结果到 stdout（JSON 格式）
+
+        # 计算 winRate：盈利的卖出交易数 / 总卖出交易数
+        sell_trades = [t for t in result.trades if t.get('action', '') == 'sell']
+        win_trades = [t for t in sell_trades if t.get('profit', 0) > 0]
+        win_rate = len(win_trades) / len(sell_trades) if sell_trades else 0.0
+
+        # 将 daily_values 转换为 equityCurve 格式 [{date, equity}]
+        equity_curve = [
+            {"date": dv['date'], "equity": dv['value']}
+            for dv in result.daily_values
+        ] if result.daily_values else []
+
+        # 基准曲线
+        benchmark_curve = [
+            {"date": bv['date'], "equity": bv['value']}
+            for bv in result.benchmark_values
+        ] if result.benchmark_values else []
+
+        # 输出回测结果到 stdout（JSON 格式），字段名对齐 TypeScript BacktestResult 接口
         output = {
-            "type": "backtest_result",
+            "type": "result",
             "data": {
-                "start_date": result.start_date,
-                "end_date": result.end_date,
-                "initial_cash": result.initial_cash,
-                "final_value": result.final_value,
-                "total_return": result.total_return,
-                "annual_return": result.annual_return,
-                "max_drawdown": result.max_drawdown,
-                "sharpe_ratio": result.sharpe_ratio,
-                "trade_count": result.trade_count,
+                "totalReturn": result.total_return,
+                "annualizedReturn": result.annual_return,
+                "maxDrawdown": result.max_drawdown,
+                "sharpeRatio": result.sharpe_ratio,
+                "winRate": win_rate,
+                "totalTrades": result.trade_count,
                 "trades": result.trades,
-                "daily_values": result.daily_values,
+                "equityCurve": equity_curve,
+                "benchmarkReturn": result.benchmark_return,
+                "alpha": result.alpha,
+                "benchmarkCurve": benchmark_curve,
             }
         }
         print(json.dumps(output, ensure_ascii=False, default=str))
     except Exception as e:
         error_result = {
-            "type": "backtest_result",
+            "type": "result",
             "data": {"error": f"回测执行错误: {str(e)}"}
         }
         print(json.dumps(error_result, ensure_ascii=False))
@@ -338,22 +359,16 @@ def _get_trading_days(data_path: str) -> list:
     history_dir = os.path.join(data_path, 'history')
     if not os.path.exists(history_dir):
         return []
-    all_dates = set()
-    for filename in os.listdir(history_dir):
-        if not filename.endswith('.csv'):
-            continue
-        try:
-            import pandas as pd
-            df = pd.read_csv(
-                os.path.join(history_dir, filename),
-                usecols=['date'],
-                encoding='utf-8',
-            )
-            for date_val in df['date'].dropna().unique():
-                all_dates.add(str(date_val).split(' ')[0])
-        except Exception:
-            continue
-    return sorted(all_dates)
+
+    import marketdb
+    db_path = marketdb.get_db_path(history_dir)
+    if not os.path.exists(db_path):
+        return []
+    conn = marketdb.connect(db_path, init=False)
+    try:
+        return marketdb.get_all_trade_days(conn)
+    finally:
+        conn.close()
 
 
 def main():
@@ -367,13 +382,21 @@ def main():
     parser.add_argument("--start-date", default="", help="回测起始日期 YYYY-MM-DD")
     parser.add_argument("--end-date", default="", help="回测结束日期 YYYY-MM-DD")
     parser.add_argument("--initial-cash", type=float, default=1000000.0, help="回测初始资金（默认100万）")
+    parser.add_argument("--benchmark", default="", help="基准指数代码")
+    parser.add_argument("--slippage-type", default="price_related", help="滑点类型: fixed | price_related")
+    parser.add_argument("--slippage-percent", type=float, default=0.00246, help="百分比滑点")
+    parser.add_argument("--slippage-fixed", type=float, default=0.0, help="固定滑点")
+    parser.add_argument("--open-commission", type=float, default=0.0003, help="买入佣金率")
+    parser.add_argument("--close-commission", type=float, default=0.0003, help="卖出佣金率")
+    parser.add_argument("--close-tax", type=float, default=0.001, help="卖出印花税率")
+    parser.add_argument("--min-commission", type=float, default=5.0, help="最低佣金")
     args = parser.parse_args()
 
     # ===== 回测模式 =====
     if args.mode == "backtest":
         if not args.start_date or not args.end_date:
             error_result = {
-                "type": "backtest_result",
+                "type": "result",
                 "data": {"error": "回测模式需要指定 --start-date 和 --end-date"}
             }
             print(json.dumps(error_result, ensure_ascii=False))
@@ -440,11 +463,27 @@ def main():
     # ===== 9. 检测策略类型并执行 =====
     strategy_type = detect_strategy_type(strategy_module)
 
+    # 记录执行开始时间
+    import time as _time
+    exec_start = _time.monotonic()
+
+    def _make_result(data, strategy_type_info: str = "") -> dict:
+        """构建包含执行元信息的结果输出。"""
+        elapsed_ms = round((_time.monotonic() - exec_start) * 1000, 1)
+        return {
+            "type": "result",
+            "data": data,
+            "meta": {
+                "strategy_type": strategy_type_info or strategy_type,
+                "elapsed_ms": elapsed_ms,
+                "timestamp": datetime.now().isoformat(),
+                "data_path": data_path,
+            }
+        }
+
     try:
         if strategy_type == "scheduler":
-            # ---- 聚宽风格策略（有 initialize，无 handle_data） ----
-            # 实时模式下：通过 save_schedules/load_schedules 在 tick 间持久化调度元数据，
-            # 用 should_trigger_live 做精确时间匹配，防止同一回调同一天重复触发
+            # ---- 聚宽风格策略 ----
             from fmdata.scheduler import (
                 get_schedules, clear_schedules,
                 save_schedules, load_schedules,
@@ -455,45 +494,49 @@ def main():
             schedules_file = os.path.join(strategy_dir, 'schedules.json')
 
             if not g.is_initialized():
-                # 首次运行：调用 initialize 注册回调
                 clear_schedules()
                 if hasattr(strategy_module, 'initialize') and callable(strategy_module.initialize):
                     strategy_module.initialize(ctx)
                 g.set_initialized(True)
-                # 持久化调度元数据
                 save_schedules(schedules_file)
                 g.save()
             else:
-                # 后续运行：从 JSON 恢复调度
                 clear_schedules()
                 if not load_schedules(schedules_file, strategy_module):
-                    # 回退：重新调用 initialize
                     if hasattr(strategy_module, 'initialize') and callable(strategy_module.initialize):
                         strategy_module.initialize(ctx)
                     save_schedules(schedules_file)
 
             clear_signals()
 
-            # 获取交易日历（用于 monthly 匹配）
+            # 获取交易日历
             trading_days = _get_trading_days(data_path) if data_path else None
 
-            # 时间匹配：只触发当前时间匹配的回调
+            # 时间匹配触发回调
             now = datetime.now()
             triggered_any = False
             for schedule in get_schedules():
                 if should_trigger_live(schedule, now, trading_days):
-                    # 防止同一天同一回调重复触发
                     last_trigger_key = f'_last_trigger_{schedule.func.__name__}_{schedule.time}'
                     last_trigger = getattr(g, last_trigger_key, '')
                     today_time_key = now.strftime('%Y-%m-%d_%H:%M')
                     if last_trigger == today_time_key:
-                        continue  # 今天这个时间已经触发过
+                        continue
                     try:
                         schedule.func(ctx)
                         triggered_any = True
                         setattr(g, last_trigger_key, today_time_key)
                     except Exception as e:
                         append_log(strategy_dir, f"回调 {schedule.func.__name__} 执行错误: {e}")
+
+            # 调用 handle_data（如果策略实现了）
+            if hasattr(strategy_module, 'handle_data') and callable(strategy_module.handle_data):
+                try:
+                    import fmdata.data as _data_module
+                    strategy_module.handle_data(ctx, _data_module)
+                    triggered_any = True
+                except Exception as e:
+                    append_log(strategy_dir, f"handle_data 执行错误: {e}")
 
             if triggered_any:
                 g.save()
@@ -507,47 +550,11 @@ def main():
 
             if signals:
                 append_log(strategy_dir, f"策略产生 {len(signals)} 个信号")
-                result = {
-                    "type": "result",
-                    "data": signals
-                }
+                result = _make_result(signals, "scheduler")
             else:
                 append_log(strategy_dir, "策略执行完成，无信号")
-                result = {
-                    "type": "result",
-                    "data": None
-                }
-            print(json.dumps(result, ensure_ascii=False))
-
-        elif strategy_type == "new":
-            # ---- 新策略（fmdata 接口） ----
-            run_new_strategy(strategy_module, ctx, g)
-
-            # 收集 order_target_value 产生的信号
-            from fmdata.order import get_signals
-            signals = get_signals()
-
-            # 持久化 g 对象
-            g.save()
-
-            # 保存信号到文件
-            for signal in signals:
-                save_signal(strategy_dir, signal)
-
-            # 输出结果
-            if signals:
-                append_log(strategy_dir, f"新策略产生 {len(signals)} 个信号")
-                result = {
-                    "type": "result",
-                    "data": signals
-                }
-            else:
-                append_log(strategy_dir, "新策略执行完成，无信号")
-                result = {
-                    "type": "result",
-                    "data": None
-                }
-            print(json.dumps(result, ensure_ascii=False))
+                result = _make_result(None, "scheduler")
+            print(json.dumps(result, ensure_ascii=False, default=str))
 
         elif strategy_type == "old":
             # ---- 旧策略（兼容接口） ----
@@ -573,28 +580,19 @@ def main():
                 append_log(strategy_dir, f"信号: {signal_data['action']} {signal_data['symbol']} @ {signal_data['price']} x{signal_data['quantity']}")
 
                 # 输出结果（兼容旧格式，同时支持新的多信号格式）
-                result = {
-                    "type": "result",
-                    "data": signal_data
-                }
-                print(json.dumps(result, ensure_ascii=False))
+                result = _make_result(signal_data, "old")
+                print(json.dumps(result, ensure_ascii=False, default=str))
             else:
                 append_log(strategy_dir, "策略执行完成，无信号")
-                result = {
-                    "type": "result",
-                    "data": None
-                }
-                print(json.dumps(result, ensure_ascii=False))
+                result = _make_result(None, "old")
+                print(json.dumps(result, ensure_ascii=False, default=str))
 
         else:
             # ---- 无法识别策略类型 ----
             error_msg = f"策略既没有 handle_data() 也没有 update() 函数: {strategy_dir}"
             append_log(strategy_dir, error_msg)
-            result = {
-                "type": "result",
-                "data": {"error": error_msg}
-            }
-            print(json.dumps(result, ensure_ascii=False))
+            result = _make_result({"error": error_msg}, "unknown")
+            print(json.dumps(result, ensure_ascii=False, default=str))
 
     except Exception as e:
         error_msg = f"策略执行错误: {str(e)}"
@@ -606,11 +604,8 @@ def main():
         except Exception:
             pass
 
-        error_result = {
-            "type": "result",
-            "data": {"error": error_msg}
-        }
-        print(json.dumps(error_result, ensure_ascii=False))
+        error_result = _make_result({"error": error_msg}, strategy_type)
+        print(json.dumps(error_result, ensure_ascii=False, default=str))
 
 
 if __name__ == "__main__":

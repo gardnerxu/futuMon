@@ -62,3 +62,15 @@ def get_strategy_dir() -> str:
 def get_securities_cache_file() -> str:
     """获取股票列表缓存文件路径。"""
     return os.path.join(get_data_path(), 'cache', 'securities.json')
+
+
+def get_financial_dir() -> str:
+    """获取财务数据 CSV 目录路径。
+
+    财务数据文件命名格式：{symbol}_financial.csv
+    默认与 history/ 同级，即 data_path 目录下。
+
+    Returns:
+        财务数据目录路径
+    """
+    return os.path.join(get_data_path(), 'history')

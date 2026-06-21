@@ -1,9 +1,10 @@
 import { EventEmitter } from 'events'
+import { join } from 'path'
 import { pythonBridge } from './python-bridge'
-import { getHistoryDir } from './data-manager'
+import { getHistoryDir, getRealtimeDir } from './data-manager'
 import { getConfig, getConfigItem, setConfigItem } from './store'
 import { getMainWindow } from './index'
-import type { DataMaintenanceConfig } from '../../src/types'
+import type { DataMaintenanceConfig, FridayRealtimeConfig } from '../../src/types'
 
 /**
  * 数据维护调度器
@@ -17,6 +18,8 @@ export class DataScheduler extends EventEmitter {
   /** 记录今天是否已执行过，避免同一分钟内重复触发 */
   private lastExecutedDate: string = ''
   private lastExecutedTime: string = ''
+  /** 记录上次周五实时采集的日期时间，避免在间隔内重复触发 */
+  private lastFridayRealtimeFetch: string = ''
 
   /** 启动数据维护调度器 */
   start(): void {
@@ -79,13 +82,17 @@ export class DataScheduler extends EventEmitter {
       })
 
       try {
-        // 执行历史数据更新（补充到今天）
+        // 执行历史数据更新（补充到今天），内部会先刷新交易日历
         await this.executeDailyUpdate()
 
-        // 判断是否是周一，额外执行基础/财务数据刷新
+        // 判断是否是周一，额外执行基础/财务/日历数据刷新
         const dayOfWeek = now.getDay()
         if (dayOfWeek === 1) {
           // 周一
+          if (config.weeklyCalendarRefresh !== false) {
+            // 默认启用；用户关闭后跳过（daily update 内仍会做增量日历更新）
+            await this.executeCalendarRefresh()
+          }
           if (config.weeklyBasicRefresh) {
             await this.executeBasicRefresh()
           }
@@ -107,15 +114,81 @@ export class DataScheduler extends EventEmitter {
         })
       }
     }
+
+    // 周五实时高频采集
+    const fridayConfig = getConfigItem('fridayRealtime')
+    if (fridayConfig.enabled) {
+      const dayOfWeek = now.getDay()
+      if (dayOfWeek === 5) {
+        // 周五
+        const [startH, startM] = fridayConfig.startTime.split(':').map(Number)
+        const startMinutes = startH * 60 + startM
+        const currentMinutes = now.getHours() * 60 + now.getMinutes()
+
+        if (currentMinutes >= startMinutes) {
+          // 检查是否在间隔内已执行过
+          const shouldFetch = this.shouldFetchFridayRealtime(now, fridayConfig)
+          if (shouldFetch) {
+            this.lastFridayRealtimeFetch = now.toISOString()
+            try {
+              await this.executeFridayRealtimeFetch()
+              this.sendToRenderer('realtime:update', {
+                time: now.toISOString(),
+                type: 'friday-realtime'
+              })
+            } catch (err) {
+              console.error('周五实时采集执行失败:', err)
+              this.sendToRenderer('data:maintenance-error', {
+                time: now.toISOString(),
+                error: (err as Error).message
+              })
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /** 判断是否应该执行周五实时采集（基于间隔） */
+  private shouldFetchFridayRealtime(now: Date, config: FridayRealtimeConfig): boolean {
+    if (!this.lastFridayRealtimeFetch) return true
+    const lastFetch = new Date(this.lastFridayRealtimeFetch)
+    const elapsedMinutes = (now.getTime() - lastFetch.getTime()) / (1000 * 60)
+    return elapsedMinutes >= config.interval
+  }
+
+  /** 执行周五实时高频数据采集 */
+  async executeFridayRealtimeFetch(): Promise<void> {
+    const outputFile = join(getRealtimeDir(), 'realtime_cache.json')
+    await pythonBridge.execute('fetch_realtime.py', ['--output', outputFile])
   }
 
   /** 执行每日历史数据更新（补充到今天） */
   async executeDailyUpdate(): Promise<void> {
     const historyDir = getHistoryDir()
     const token = getConfigItem('tushareToken')
+    const dataStartDate = getConfigItem('dataStartDate') || '20150101'
+
+    // ── 第一步：确保交易日历是最新的 ───────────────────────
+    const calArgs = [
+      '--data-dir', historyDir,
+      '--token', token,
+      '--refresh-calendar'
+    ]
+    await pythonBridge.execute('update_history.py', calArgs, {
+      onData: (msg) => {
+        this.sendToRenderer('data:refresh-progress', {
+          current: 0, total: 0, message: msg.message || '正在检查交易日历...'
+        })
+      }
+    }).catch((err) => console.error('交易日历更新失败（非致命，继续下载）:', err))
+
+    // ── 第二步：增量补齐日线数据 ──────────────────────────
     const args = [
       '--data-dir', historyDir,
-      '--token', token
+      '--token', token,
+      '--start-date', dataStartDate,
+      '--local-only'
     ]
 
     const progressInfo = { current: 0, total: 0, message: '开始更新历史数据...' }
@@ -131,6 +204,24 @@ export class DataScheduler extends EventEmitter {
           current: progressInfo.current,
           total: progressInfo.total,
           message: progressInfo.message
+        })
+      }
+    })
+  }
+
+  /** 刷新交易日历（确保覆盖到今天 +90 天） */
+  async executeCalendarRefresh(): Promise<void> {
+    const historyDir = getHistoryDir()
+    const token = getConfigItem('tushareToken')
+    const args = [
+      '--data-dir', historyDir,
+      '--token', token,
+      '--refresh-calendar'
+    ]
+    await pythonBridge.execute('update_history.py', args, {
+      onData: (msg) => {
+        this.sendToRenderer('data:refresh-progress', {
+          current: 0, total: 0, message: msg.message || '正在更新交易日历...'
         })
       }
     })
@@ -153,10 +244,13 @@ export class DataScheduler extends EventEmitter {
   async executeFinancialRefresh(): Promise<void> {
     const historyDir = getHistoryDir()
     const token = getConfigItem('tushareToken')
+    const dataStartDate = getConfigItem('dataStartDate') || '20100101'
     const args = [
       '--data-dir', historyDir,
       '--token', token,
-      '--refresh-financial'
+      '--start-date', dataStartDate,
+      '--refresh-financial',
+      '--local-only'
     ]
 
     await pythonBridge.execute('update_history.py', args)

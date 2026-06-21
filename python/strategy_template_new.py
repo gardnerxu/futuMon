@@ -1,113 +1,156 @@
 #!/usr/bin/env python3
-"""FutureMon 策略模板（调度器版）
+"""FutureMon 策略模板（聚宽兼容版）
 
-使用 JoinQuant 风格的定时回调模式，通过 `from fmdata import *` 访问全部 API。
-策略元数据用模块级变量定义，不再需要 config.json。
+本模板展示如何编写一个与聚宽（JoinQuant）完全兼容的策略。
+在聚宽平台和本平台上均可无缝运行。
 
-策略实现：
-    initialize(context) - 初始化，注册定时回调
-    在 initialize 中调用 run_daily / run_weekly / run_monthly 注册回调函数
+聚宽标准策略结构：
+    1. initialize(context): 初始化，设置参数和定时任务
+    2. handle_data(context, data): 每个 bar 调用一次（可选）
+    3. 各种 run_daily/run_weekly 注册的回调函数
 
-API 参考：
-    调度注册:
-        run_daily(func, time)         - 每日指定时间触发
-        run_weekly(func, weekday, time) - 每周指定星期和时间触发
-        run_monthly(func, tradingday, time) - 每月指定交易日触发
+API 参考（聚宽兼容）：
+    配置:
+        set_benchmark('000300.XSHG')         - 设置基准
+        set_order_cost(OrderCost(...))        - 设置费用
+        set_slippage(FixedSlippage(0.02))     - 设置滑点
+        set_option('use_real_price', True)    - 回测选项
 
-    数据查询:
-        get_price(security, count, start_date, end_date, fields) → DataFrame
-        get_all_securities(types, date) → DataFrame
-        get_extras(info, securities, start_date, end_date) → DataFrame
-        history(count, unit, field, security_list, df) → DataFrame
+    调度:
+        run_daily(func, time)                 - 每日定时
+        run_weekly(func, weekday, time)       - 每周定时
+        run_monthly(func, tradingday, time)   - 每月定时
+
+    数据:
+        get_price(security, count, end_date, fields)     - 历史行情
+        get_all_securities(['stock'])                     - 全市场股票
+        get_index_stocks('000300.XSHG')                  - 指数成分
+        get_current_data()                               - 当前行情
+        history(count, '1d', field, security_list)       - 批量行情
+        attribute_history(security, count, fields)       - 多字段行情
 
     下单:
-        order_target_value(security, value) → dict
+        order(security, amount)               - 按数量
+        order_value(security, value)          - 按金额
+        order_target(security, amount)        - 目标数量
+        order_target_value(security, value)   - 目标市值
 
     账户:
-        context.portfolio.total_value    # 总资产
-        context.portfolio.available_cash # 可用现金
-        context.portfolio.positions      # {symbol: Position}
-        context.current_dt              # 当前时间
+        context.portfolio.total_value         - 总资产
+        context.portfolio.available_cash      - 可用现金
+        context.portfolio.positions           - {security: Position}
+        context.portfolio.returns             - 收益率
+        context.current_dt                    - 当前时间
+        context.previous_date                 - 前一交易日
 
     全局状态:
-        g.xxx = value   # 设置状态（跨 tick 持久化）
-        g.xxx           # 读取状态
+        g.xxx = value                         - 设置（跨 tick 保持）
+        g.xxx                                 - 读取
 
     日志:
-        log.info("消息")  # 输出 info 级别日志
-        log.warn("警告")  # 输出 warn 级别日志
+        log.info('信息')
+        log.warn('警告')
+        log.debug('调试')
+        log.error('错误')
 """
 
-# ============ 策略元数据 ============
-STRATEGY_NAME = "我的策略"
-STRATEGY_DESC = "基于 fmdata 调度器框架的策略模板"
-STRATEGY_VERSION = "2.0.0"
-STRATEGY_PARAMS = {
-    "lookback": {
-        "default": 20,
-        "type": "int",
-        "desc": "回看天数",
-    },
-}
-
-# ============ 导入 fmdata 框架 ============
 from fmdata import *
 
 
 def initialize(context):
-    """策略初始化，注册定时回调。
+    """策略初始化 — 聚宽标准入口。
 
-    在此设置初始状态、注册每日/每周/每月回调。
-    g 对象的属性会通过 state.json 在 tick 之间持久化。
-    注意：g 的初始化应使用 if not hasattr(g, 'xxx') 保护，
-    防止首次运行时覆盖已持久化的值。
-
-    Args:
-        context: 策略上下文，包含 portfolio、current_dt 等
+    在此设置：
+    - 基准指数
+    - 交易费用
+    - 滑点模型
+    - 定时任务
+    - 全局变量
     """
-    if not hasattr(g, 'trade_count'):
-        g.trade_count = 0
-        g.lookback = STRATEGY_PARAMS["lookback"]["default"]
-        log.info(f"策略 [{STRATEGY_NAME}] 初始化完成，回看天数: {g.lookback}")
+    # 设置基准指数
+    set_benchmark('000300.XSHG')
 
-    # 注册每日回调（每个交易日指定时间触发）
-    run_daily(morning_check, time='09:30')
+    # 设置交易成本（聚宽标准写法）
+    set_order_cost(OrderCost(
+        open_tax=0,
+        close_tax=0.001,
+        open_commission=0.0003,
+        close_commission=0.0003,
+        close_today_commission=0,
+        min_commission=5,
+    ), type='stock')
 
-    # 注册每周回调（周五 14:50 触发调仓）
-    # weekday: 0=周一, 1=周二, ..., 4=周五
-    run_weekly(rebalance, weekday=4, time='14:50')
+    # 设置滑点
+    set_slippage(FixedSlippage(0.02))
 
-    # 注册每月回调（每月第一个交易日触发）
-    # tradingday: 1=第一个交易日, -1=最后一个交易日
-    # run_monthly(monthly_rebalance, tradingday=1, time='09:35')
+    # 设置回测选项
+    set_option('use_real_price', True)
 
+    # 全局变量初始化
+    g.security = '000001.XSHE'  # 关注的股票
+    g.ma_short = 5              # 短期均线周期
+    g.ma_long = 20              # 长期均线周期
 
-def morning_check(context):
-    """每日开盘检查（示例回调）。"""
-    g.trade_count += 1
-    log.info(f"第 {g.trade_count} 个交易日，总资产: {context.portfolio.total_value:.2f}")
+    # 注册定时任务
+    run_daily(market_open, time='09:30')
+    run_daily(market_close, time='14:50')
 
-
-def rebalance(context):
-    """周五调仓（示例回调）。"""
-    log.info("周五调仓检查")
-
-    # === 在此编写调仓逻辑 ===
-    #
-    # 示例：获取最近 20 天收盘价
-    # prices = get_price("000001.SZ", count=20, fields=["close"])
-    #
-    # 示例：获取所有股票
-    # all_stocks = get_all_securities(['stock'])
-    #
-    # 示例：下单
-    # order_target_value("000001.SZ", 10000)
-    #
+    log.info('策略初始化完成')
 
 
-# 直接运行此脚本时进行简单测试
-if __name__ == "__main__":
-    print(f"策略名称: {STRATEGY_NAME}")
-    print(f"策略描述: {STRATEGY_DESC}")
-    print(f"策略版本: {STRATEGY_VERSION}")
-    print(f"策略参数: {STRATEGY_PARAMS}")
+def market_open(context):
+    """每日开盘检查。"""
+    security = g.security
+
+    # 获取当前数据
+    current_data = get_current_data()
+
+    # 跳过停牌
+    if security in current_data and current_data[security].paused:
+        return
+
+    # 获取历史收盘价
+    close_data = attribute_history(security, g.ma_long + 1, '1d', ['close'])
+    if close_data.empty or len(close_data) < g.ma_long:
+        return
+
+    # 计算均线
+    ma_short = close_data['close'][-g.ma_short:].mean()
+    ma_long = close_data['close'][-g.ma_long:].mean()
+
+    # 记录指标
+    record(ma_short=ma_short, ma_long=ma_long)
+
+    # 交易逻辑：金叉买入
+    if ma_short > ma_long:
+        # 如果没有持仓，买入
+        if security not in context.portfolio.positions:
+            # 用50%资金买入
+            cash = context.portfolio.available_cash
+            order_value(security, cash * 0.5)
+            log.info(f'金叉买入 {security}，均线 {ma_short:.2f} > {ma_long:.2f}')
+
+    # 交易逻辑：死叉卖出
+    elif ma_short < ma_long:
+        # 如果有持仓，卖出
+        if security in context.portfolio.positions:
+            order_target(security, 0)
+            log.info(f'死叉卖出 {security}，均线 {ma_short:.2f} < {ma_long:.2f}')
+
+
+def market_close(context):
+    """每日收盘前检查。"""
+    # 打印当日账户信息
+    log.info(f'总资产: {context.portfolio.total_value:.2f}, '
+             f'可用现金: {context.portfolio.available_cash:.2f}, '
+             f'收益率: {context.portfolio.returns:.4f}')
+
+
+# ============================================================
+# 以下为可选：handle_data 每个交易日都会调用
+# 如果策略已通过 run_daily 注册了回调，handle_data 可以不实现
+# ============================================================
+
+# def handle_data(context, data):
+#     """每日盘中调用（可选）。"""
+#     pass

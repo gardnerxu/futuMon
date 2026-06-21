@@ -29,11 +29,11 @@ const DRAWER_WIDTH = 220
 
 /** 侧边栏导航项 */
 const navItems = [
-  { text: '数据维护', path: '/data', icon: <StorageIcon /> },
   { text: '策略管理', path: '/strategy', icon: <StrategyIcon /> },
   { text: '回测中心', path: '/backtest', icon: <BacktestIcon /> },
   { text: '实时运行', path: '/live', icon: <LiveIcon /> },
   { text: '账户管理', path: '/account', icon: <AccountIcon /> },
+  { text: '数据维护', path: '/data', icon: <StorageIcon /> },
   { text: '系统设置', path: '/settings', icon: <SettingsIcon /> }
 ]
 
@@ -73,7 +73,7 @@ const Layout: React.FC = () => {
       <List sx={{ flex: 1, pt: 1 }}>
         {navItems.map((item) => {
           const isActive = location.pathname === item.path ||
-            (item.path === '/data' && location.pathname === '/')
+            (item.path === '/strategy' && location.pathname === '/')
 
           return (
             <ListItem key={item.path} disablePadding>
@@ -191,7 +191,7 @@ const Layout: React.FC = () => {
             >
               {navItems.find((item) =>
                 location.pathname === item.path ||
-                (item.path === '/data' && location.pathname === '/')
+                (item.path === '/strategy' && location.pathname === '/')
               )?.text || 'FutureMon'}
             </Typography>
           </Toolbar>

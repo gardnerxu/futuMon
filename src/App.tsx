@@ -18,7 +18,7 @@ const App: React.FC = () => {
       <BrowserRouter>
         <Routes>
           <Route path="/" element={<Layout />}>
-            <Route index element={<DataPage />} />
+            <Route index element={<StrategyPage />} />
             <Route path="data" element={<DataPage />} />
             <Route path="strategy" element={<StrategyPage />} />
             <Route path="strategy/:id" element={<StrategyDetailPage />} />

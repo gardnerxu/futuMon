@@ -50,17 +50,18 @@ _schedules: List[ScheduleItem] = []
 def run_daily(func: Callable, time: str = '09:30', reference_security: Optional[str] = None) -> None:
     """注册每日回调。
 
-    回测时，每个交易日到达指定时间都会触发该回调。
-
     Args:
         func: 回调函数，签名为 func(context)
-        time: 触发时间，格式 'HH:MM'（如 '14:50'）
-        reference_security: 参考标的（暂不实现，保留接口）
+        time: 触发时间，'HH:MM' 或 'open'/'close'/'after_close'/'every_bar'
+        reference_security: 参考标的
     """
+    time_map = {'open': '09:30', 'close': '14:55', 'after_close': '15:05', 'every_bar': '09:30'}
+    actual_time = time_map.get(time, time)
+
     item = ScheduleItem(
         func=func,
         freq='daily',
-        time=time,
+        time=actual_time,
         reference_security=reference_security,
     )
     _schedules.append(item)
@@ -69,19 +70,25 @@ def run_daily(func: Callable, time: str = '09:30', reference_security: Optional[
 def run_weekly(func: Callable, weekday: int, time: str = '09:30', reference_security: Optional[str] = None) -> None:
     """注册每周回调。
 
-    回测时，仅在指定星期几且到达指定时间时触发。
+    兼容聚宽: weekday 表示每周第 N 个交易日（不是周几！）
+        weekday=1: 每周第1个交易日（通常周一，遇节假日顺延）
+        weekday=5: 每周最后一个交易日（通常周五）
 
     Args:
         func: 回调函数，签名为 func(context)
-        weekday: 周几，0=周一, 4=周五（Python datetime.weekday()）
-        time: 触发时间，格式 'HH:MM'
-        reference_security: 参考标的（暂不实现，保留接口）
+        weekday: 每周第几个交易日，1-5
+        time: 触发时间，'HH:MM' 或 'open'/'close'/'after_close'/'every_bar'
+        reference_security: 参考标的
     """
+    # 聚宽时间别名转换
+    time_map = {'open': '09:30', 'close': '14:55', 'after_close': '15:05', 'every_bar': '09:30'}
+    actual_time = time_map.get(time, time)
+
     item = ScheduleItem(
         func=func,
         freq='weekly',
-        time=time,
-        weekday=weekday,
+        time=actual_time,
+        weekday=weekday,  # 存原始值：每周第N个交易日
         reference_security=reference_security,
     )
     _schedules.append(item)

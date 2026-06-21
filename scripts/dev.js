@@ -6,9 +6,10 @@
 const { spawn } = require('child_process')
 const path = require('path')
 
-// 清除 ELECTRON_RUN_AS_NODE，防止 Electron 以 Node 模式运行
+// 清除会干扰 Electron 的环境变量
 const env = { ...process.env }
 delete env.ELECTRON_RUN_AS_NODE
+delete env.NODE_OPTIONS
 
 // 启动 electron-vite dev
 const child = spawn('npx', ['electron-vite', 'dev'], {

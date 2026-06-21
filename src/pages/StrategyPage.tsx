@@ -11,17 +11,20 @@ import {
   DialogActions,
   TextField,
   Snackbar,
-  Alert
+  Alert,
+  IconButton
 } from '@mui/material'
-import { Add as AddIcon } from '@mui/icons-material'
+import { Add as AddIcon, Delete as DeleteIcon } from '@mui/icons-material'
 import StrategyCard from '../components/StrategyCard'
 import { useStrategy } from '../hooks/useIpc'
 
 /** 策略管理页面 */
 const StrategyPage: React.FC = () => {
   const navigate = useNavigate()
-  const { strategies, loading, fetchList, create, toggle } = useStrategy()
+  const { strategies, loading, fetchList, create, toggle, remove } = useStrategy()
   const [createDialogOpen, setCreateDialogOpen] = React.useState(false)
+  const [deleteDialogOpen, setDeleteDialogOpen] = React.useState(false)
+  const [deleteTarget, setDeleteTarget] = React.useState<{ id: string; name: string } | null>(null)
   const [newName, setNewName] = React.useState('')
   const [newFolder, setNewFolder] = React.useState('')
   const [snackOpen, setSnackOpen] = React.useState(false)
@@ -58,6 +61,33 @@ const StrategyPage: React.FC = () => {
       setSnackMsg('操作失败: ' + (err as Error).message)
       setSnackOpen(true)
     }
+  }
+
+  /** 删除策略 */
+  const handleDelete = async () => {
+    if (!deleteTarget) return
+
+    try {
+      const success = await remove(deleteTarget.id)
+      if (success) {
+        setSnackMsg(`策略 "${deleteTarget.name}" 已删除`)
+      } else {
+        setSnackMsg('删除失败：策略不存在')
+      }
+      setSnackOpen(true)
+      setDeleteDialogOpen(false)
+      setDeleteTarget(null)
+      fetchList()
+    } catch (err) {
+      setSnackMsg('删除失败: ' + (err as Error).message)
+      setSnackOpen(true)
+    }
+  }
+
+  /** 确认删除 */
+  const confirmDelete = (id: string, name: string) => {
+    setDeleteTarget({ id, name })
+    setDeleteDialogOpen(true)
   }
 
   /** 查看策略详情 */
@@ -108,11 +138,24 @@ const StrategyPage: React.FC = () => {
         <Grid container spacing={2}>
           {strategies.map((strategy) => (
             <Grid item xs={12} sm={6} md={4} key={strategy.id}>
-              <StrategyCard
-                strategy={strategy}
-                onToggle={handleToggle}
-                onClick={handleClick}
-              />
+              <Box sx={{ position: 'relative' }}>
+                <StrategyCard
+                  strategy={strategy}
+                  onToggle={handleToggle}
+                  onClick={handleClick}
+                />
+                <IconButton
+                  size="small"
+                  color="error"
+                  sx={{ position: 'absolute', top: 8, right: 8, opacity: 0.6, '&:hover': { opacity: 1 } }}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    confirmDelete(strategy.id, strategy.name)
+                  }}
+                >
+                  <DeleteIcon fontSize="small" />
+                </IconButton>
+              </Box>
             </Grid>
           ))}
         </Grid>
@@ -141,12 +184,34 @@ const StrategyPage: React.FC = () => {
             variant="outlined"
             value={newFolder}
             onChange={(e) => setNewFolder(e.target.value)}
+            helperText="策略代码将保存在 data/strategies/ 下的此文件夹中"
+            sx={{ mb: 2 }}
           />
+          <Typography variant="body2" color="text.secondary">
+            新建策略将生成聚宽（JoinQuant）兼容的 Python 模板代码，
+            你可以在创建后编辑 main.py 文件实现自己的策略逻辑。
+          </Typography>
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setCreateDialogOpen(false)}>取消</Button>
           <Button onClick={handleCreate} variant="contained" disabled={!newName.trim()}>
             创建
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* 删除确认对话框 */}
+      <Dialog open={deleteDialogOpen} onClose={() => setDeleteDialogOpen(false)}>
+        <DialogTitle>确认删除</DialogTitle>
+        <DialogContent>
+          <Typography>
+            确定要删除策略 <strong>"{deleteTarget?.name}"</strong> 吗？此操作不可撤销，策略脚本和所有历史数据将被永久删除。
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDeleteDialogOpen(false)}>取消</Button>
+          <Button onClick={handleDelete} variant="contained" color="error">
+            确认删除
           </Button>
         </DialogActions>
       </Dialog>

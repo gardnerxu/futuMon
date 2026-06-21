@@ -30,6 +30,27 @@ function createWindow(): BrowserWindow {
     mainWindow?.show()
   })
 
+  // 延迟打开 DevTools，避免时序问题
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.openDevTools({ mode: 'detach' })
+    }
+  }, 2000)
+
+  // 渲染进程崩溃时自动恢复
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    console.error('渲染进程崩溃:', details.reason, details.exitCode)
+    // 重新加载页面
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.reload()
+    }
+  })
+
+  // 捕获渲染进程未处理错误
+  mainWindow.webContents.on('unresponsive', () => {
+    console.error('渲染进程无响应')
+  })
+
   mainWindow.webContents.setWindowOpenHandler((details) => {
     shell.openExternal(details.url)
     return { action: 'deny' }

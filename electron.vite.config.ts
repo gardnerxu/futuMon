@@ -35,7 +35,16 @@ export default defineConfig({
         }
       }
     },
-    plugins: [react()],
+    plugins: [
+      react(),
+      // Electron 从 file:// 协议加载时，crossorigin 会导致模块加载失败（白屏）
+      {
+        name: 'remove-crossorigin',
+        transformIndexHtml(html) {
+          return html.replace(/ crossorigin/g, '')
+        }
+      }
+    ],
     css: {
       postcss: './postcss.config.js'
     }

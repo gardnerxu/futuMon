@@ -5,14 +5,28 @@ import type { AppConfig } from '../../src/types'
 const defaults: AppConfig = {
   tushareToken: '',
   dataPath: '',
-  pythonPath: 'python',
+  pythonPath: 'python3',
   schedulerInterval: 60,
   realtimeSource: 'eastmoney',
+  logDir: '',
+  dataStartDate: '2010-01-01',
   dataMaintenance: {
     enabled: false,
     dailyTime: '18:00',
     weeklyBasicRefresh: true,
     weeklyFinancialRefresh: true
+  },
+  fridayRealtime: {
+    enabled: true,
+    startTime: '14:00',
+    interval: 10
+  },
+  notification: {
+    enabled: false,
+    type: 'webhook',
+    url: '',
+    barkKey: '',
+    serverChanKey: ''
   }
 }
 
@@ -22,6 +36,13 @@ let _store: Store<AppConfig> | null = null
 function getStore(): Store<AppConfig> {
   if (!_store) {
     _store = new Store<AppConfig>({ defaults })
+    // ── 存量配置迁移 ──────────────────────────────────────────────────────────
+    // 旧版默认值为 2015-01-01，该日期与回测起始日重合，策略 lookback 无法回溯。
+    // 升级时自动将其更新为 2010-01-01，以确保策略有足够的预热历史数据。
+    const stored = _store.get('dataStartDate', defaults.dataStartDate)
+    if (stored === '2015-01-01') {
+      _store.set('dataStartDate', '2010-01-01')
+    }
   }
   return _store
 }
@@ -35,7 +56,11 @@ export function getConfig(): AppConfig {
     pythonPath: store.get('pythonPath', defaults.pythonPath),
     schedulerInterval: store.get('schedulerInterval', defaults.schedulerInterval),
     realtimeSource: store.get('realtimeSource', defaults.realtimeSource),
-    dataMaintenance: store.get('dataMaintenance', defaults.dataMaintenance)
+    logDir: store.get('logDir', defaults.logDir),
+    dataStartDate: store.get('dataStartDate', defaults.dataStartDate),
+    dataMaintenance: store.get('dataMaintenance', defaults.dataMaintenance),
+    fridayRealtime: store.get('fridayRealtime', defaults.fridayRealtime),
+    notification: store.get('notification', defaults.notification)
   }
 }
 
